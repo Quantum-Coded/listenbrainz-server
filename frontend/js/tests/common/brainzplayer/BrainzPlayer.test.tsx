@@ -1,7 +1,13 @@
 import * as React from "react";
 
 import fetchMock from "jest-fetch-mock";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider as JotaiProvider, createStore } from "jotai";
 import BrainzPlayer from "../../../src/common/brainzplayer/BrainzPlayer";
@@ -371,6 +377,131 @@ describe("BrainzPlayer", () => {
     });
     // Unlike force-play, toggle-play must not pause and then play again
     expect(mockPlayer.playVideo).not.toHaveBeenCalled();
+  });
+
+  describe("Listen submission", () => {
+    let fetchSpy: jest.SpyInstance;
+    let submittedTracks: string[];
+
+    beforeEach(() => {
+      store = createStore();
+      submittedTracks = [];
+      jest.useFakeTimers();
+      fetchSpy = jest
+        .spyOn(window, "fetch")
+        .mockImplementation(async (input, init) => {
+          if (String(input).endsWith("/submit-listens")) {
+            const body = JSON.parse(init?.body as string);
+            if (body.listen_type === "single") {
+              submittedTracks.push(body.payload[0].track_metadata.track_name);
+            }
+          }
+          // also answers the Youtube search request
+          return new Response(
+            JSON.stringify({ items: [{ id: { videoId: "123" } }] })
+          );
+        });
+    });
+
+    afterEach(() => {
+      fetchSpy.mockRestore();
+      jest.useRealTimers();
+    });
+
+    const advanceTime = async (milliseconds: number) => {
+      for (let elapsed = 0; elapsed < milliseconds; elapsed += 100) {
+        // eslint-disable-next-line no-await-in-loop
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(100);
+        });
+      }
+    };
+
+    // Asks the player to play a queue of two videos which are both `seconds` long
+    const startQueue = async (seconds: number) => {
+      const player = ({
+        ...mockPlayer,
+        getDuration: jest.fn().mockReturnValue(seconds),
+        getCurrentTime: jest.fn().mockReturnValue(0),
+      } as unknown) as YT.Player;
+      renderWithProviders(
+        <BrainzPlayerWithWrapper
+          additionalContextValues={{
+            queue: [listen, listen2],
+            currentListenIndex: -1,
+            isActivated: true,
+          }}
+        />,
+        {
+          ...GlobalContextMock.context,
+          APIService: new APIService("http://localhost"),
+          currentUser: { name: "Fnord", auth_token: "fnord" },
+        },
+        {
+          wrapper: ReactQueryWrapper,
+        }
+      );
+
+      await act(async () => {
+        mockYoutubeProps.onReady?.({ target: player });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("bp-next-button"));
+      });
+      await advanceTime(500);
+
+      return async (state: number) => {
+        await act(async () => {
+          mockYoutubeProps.onStateChange?.({
+            data: state,
+            target: player,
+          } as any);
+        });
+      };
+    };
+
+    // advancing the fake timers re-renders the player many times
+    const timeout = 30000;
+
+    test.each([7, 10.3, 12])(
+      "submits each %s second track of the queue exactly once",
+      async (seconds) => {
+        const sendPlayerState = await startQueue(seconds);
+
+        // play both tracks of the queue to their end
+        for (let track = 0; track < 2; track += 1) {
+          /* eslint-disable no-await-in-loop */
+          await sendPlayerState(1); // playing
+          await advanceTime(seconds * 1000);
+          await sendPlayerState(0); // ended
+          await advanceTime(500);
+          /* eslint-enable no-await-in-loop */
+        }
+        await advanceTime(6000);
+
+        expect(submittedTracks).toEqual([
+          "Bird's Lament",
+          "Never Gonna Give You Up",
+        ]);
+      },
+      timeout
+    );
+
+    test(
+      "does not submit a track which is still loading after a short one",
+      async () => {
+        const sendPlayerState = await startQueue(7);
+
+        await sendPlayerState(1);
+        await advanceTime(7000);
+        await sendPlayerState(0);
+        // the second track never starts playing
+        await advanceTime(14000);
+
+        expect(submittedTracks).toEqual(["Bird's Lament"]);
+      },
+      timeout
+    );
   });
 
   describe("Queue", () => {

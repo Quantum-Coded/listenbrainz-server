@@ -470,6 +470,14 @@ export default function BrainzPlayer() {
   };
   const { stopOtherBrainzPlayers } = useCrossTabSync(pauseCurrentPlayback);
 
+  // submitCurrentListen changes with the current listen and its duration. The debounced check below
+  // must stay the same function, otherwise the player state timer keeps calling an old one while
+  // flush() acts on a new one, so it reads the latest version from this ref.
+  const submitCurrentListenRef = React.useRef(submitCurrentListen);
+  submitCurrentListenRef.current = submitCurrentListen;
+  // false until the player reports the duration of the listen it was last asked to play
+  const hasListenDurationRef = React.useRef(false);
+
   // eslint-disable-next-line react/sort-comp
   const debouncedCheckProgressAndSubmitListen = React.useMemo(() => {
     const checkProgressAndSubmitListen = async () => {
@@ -480,7 +488,8 @@ export default function BrainzPlayer() {
       const duration = store.get(durationMsAtom);
       const continuousPlaybackTime = store.get(continuousPlaybackTimeAtom);
       let playbackTimeRequired = SUBMIT_LISTEN_AFTER_MS;
-      if (duration > 0) {
+      // while the next track loads, durationMsAtom still holds the previous track's duration
+      if (duration > 0 && hasListenDurationRef.current) {
         playbackTimeRequired = Math.min(
           SUBMIT_LISTEN_AFTER_MS,
           duration - SUBMIT_LISTEN_UPDATE_INTERVAL
@@ -488,7 +497,7 @@ export default function BrainzPlayer() {
       }
 
       if (continuousPlaybackTime >= playbackTimeRequired) {
-        submitCurrentListen();
+        submitCurrentListenRef.current();
       }
     };
     return debounce(
@@ -500,13 +509,16 @@ export default function BrainzPlayer() {
         maxWait: SUBMIT_LISTEN_UPDATE_INTERVAL,
       }
     );
-  }, [currentUser?.auth_token, store, submitCurrentListen]);
+  }, [currentUser?.auth_token, store]);
 
   const playListen = async (
     listen: BrainzPlayerQueueItem,
     nextListenIndex: number,
     datasourceIndex: number = 0
   ): Promise<void> => {
+    if (getCurrentListen()?.id !== listen.id) {
+      hasListenDurationRef.current = false;
+    }
     setCurrentListenIndex(nextListenIndex);
     setCurrentListen(listen);
     resetContinuousPlaybackTime();
@@ -915,6 +927,7 @@ export default function BrainzPlayer() {
   };
 
   const durationChange = (newDurationMs: number): void => {
+    hasListenDurationRef.current = true;
     setDurationMs(newDurationMs);
   };
 
