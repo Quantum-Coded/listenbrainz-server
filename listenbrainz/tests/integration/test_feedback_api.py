@@ -1423,6 +1423,48 @@ class FeedbackAPITestCase(IntegrationTestCase):
 
     @mock.patch("listenbrainz.domain.audioscrobbler.load_recordings_from_tracks")
     @requests_mock.Mocker()
+    def test_lastfm_feedback_import_failed_page(self, mock_load_recordings, mock_requests):
+        """ If a later page of loved tracks can't be fetched, the import fails with a clear
+        error instead of silently importing only the other pages. """
+        with open(self.path_to_data_file("lastfm_loved_tracks_1.json")) as f:
+            page_1 = json.load(f)
+        mock_requests.get("https://ws.audioscrobbler.com/2.0/", [
+            {"json": page_1, "status_code": 200},
+            {"text": "Internal Server Error", "status_code": 500}
+        ])
+        mock_load_recordings.return_value = {}
+
+        r = self.client.post(
+            self.custom_url_for("feedback_api_v1.import_feedback"),
+            data=json.dumps({"service": "lastfm", "user_name": "lucifer"}),
+            headers={"Authorization": f'Token {self.user["auth_token"]}'},
+            content_type="application/json"
+        )
+        self.assert400(r)
+        self.assertIn("page 2 of 2", r.json["error"])
+        self.assertIn("Nothing was imported", r.json["error"])
+        mock_load_recordings.assert_not_called()
+
+        r = self.client.get(
+            self.custom_url_for("feedback_api_v1.get_feedback_for_user", user_name=self.user["musicbrainz_id"]))
+        self.assertEqual(r.json["total_count"], 0)
+
+    @requests_mock.Mocker()
+    def test_lastfm_feedback_import_failed_first_page(self, mock_requests):
+        """ A server error on the first page is returned as a 400 with a clear message, not a 500. """
+        mock_requests.get("https://ws.audioscrobbler.com/2.0/", text="Service Unavailable", status_code=503)
+
+        r = self.client.post(
+            self.custom_url_for("feedback_api_v1.import_feedback"),
+            data=json.dumps({"service": "lastfm", "user_name": "lucifer"}),
+            headers={"Authorization": f'Token {self.user["auth_token"]}'},
+            content_type="application/json"
+        )
+        self.assert400(r)
+        self.assertIn("Could not fetch your loved tracks from Lastfm", r.json["error"])
+
+    @mock.patch("listenbrainz.domain.audioscrobbler.load_recordings_from_tracks")
+    @requests_mock.Mocker()
     def test_librefm_feedback_import(self, mock_load_recordings, mock_requests):
         """Test importing loved tracks from Libre.fm via the /import endpoint.
         Uses real Libre.fm data where tracks have no MBIDs, so all go through the MSID path."""

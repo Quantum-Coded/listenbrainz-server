@@ -12,6 +12,7 @@ from brainzutils import musicbrainz_db
 
 from data.model.external_service import ExternalServiceType
 from listenbrainz.db import external_service_oauth
+from listenbrainz.domain.external_service import ExternalServiceAPIError
 from listenbrainz.domain.importer_service import ImporterService
 from listenbrainz.webserver import db_conn, listens_conn
 from listenbrainz.webserver.errors import APINotFound
@@ -97,7 +98,16 @@ class AudioscrobblerService(ImporterService):
     def fetch_feedback(self, username: str):
         """ Retrieve the loved tracks of a user from the audioscrobbler-compatible API. """
         session = requests.Session()
-        session.mount("https://", HTTPAdapter(max_retries=Retry(total=3, backoff_factor=1, allowed_methods=["GET"])))
+        # Retry pages that fail with a server error or a rate limit too, not only connection errors.
+        # raise_on_status=False returns the last response, so a page that keeps failing is handled below.
+        retry = Retry(
+            total=3,
+            backoff_factor=1,
+            allowed_methods=["GET"],
+            status_forcelist=[429, 500, 502, 503, 504],
+            raise_on_status=False,
+        )
+        session.mount("https://", HTTPAdapter(max_retries=retry))
 
         params = {
             "method": "user.getlovedtracks",
@@ -109,7 +119,12 @@ class AudioscrobblerService(ImporterService):
         response = session.get(self.api_url, params=params)
         if response.status_code == 404:
             raise APINotFound(f"{self.service.value.capitalize()} user with username '{username}' not found")
-        response.raise_for_status()
+        if response.status_code != 200:
+            current_app.logger.error("Unable to import page 1 for user %s: %s", username, response.text)
+            raise ExternalServiceAPIError(
+                f"Could not fetch your loved tracks from {self.service.value.capitalize()}."
+                " Nothing was imported, please try again later."
+            )
 
         response_object = response.json()["lovedtracks"]
 
@@ -130,8 +145,13 @@ class AudioscrobblerService(ImporterService):
             params["page"] = page
             resp = session.get(self.api_url, params=params)
             if resp.status_code != 200:
+                # Don't import a partial list: the user would silently miss the loved tracks of this page.
+                # The import is safe to run again, so ask the user to retry instead.
                 current_app.logger.error("Unable to import page %d for user %s: %s", page, username, resp.text)
-                continue
+                raise ExternalServiceAPIError(
+                    f"Could not fetch page {page} of {total_pages} of your loved tracks from"
+                    f" {self.service.value.capitalize()}. Nothing was imported, please try again later."
+                )
             responses.append(resp)
 
         for resp in responses:

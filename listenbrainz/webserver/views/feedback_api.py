@@ -338,10 +338,15 @@ def import_feedback():
         raise APIBadRequest("missing user name")
 
     if service == "lastfm":
-        counts = LastfmService().import_feedback(user["id"], data["user_name"])
+        importer = LastfmService()
     elif service == "librefm":
-        counts = LibrefmService().import_feedback(user["id"], data["user_name"])
+        importer = LibrefmService()
     else:
         raise APIBadRequest(f"Service {service} is not supported for feedback import.")
+
+    try:
+        counts = importer.import_feedback(user["id"], data["user_name"])
+    except (ExternalServiceError, ExternalServiceAPIError) as e:
+        raise APIBadRequest(str(e))
 
     return jsonify(counts)
